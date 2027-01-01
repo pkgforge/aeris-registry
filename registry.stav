@@ -1,0 +1,111 @@
+# The adapters aeris offers to add. Each `adapter` block is a whole manifest,
+# named by its id. Raise `revision` whenever a manifest changes, so aeris
+# offers the new one to people who added the old.
+
+let am_listing = r"^\s*◆\s+(?P<name>\S+)\s*:\s*(?P<description>.*?)\s*$"
+
+adapter am {
+  schema_version = 3
+  name = "AppMan"
+  revision = 2
+  description = "AppImages and portable programs from AM's database"
+  homepage = "https://github.com/ivan-hc/AM"
+
+  strip_ansi = true
+  # AM exits zero on errors, but marks every one with a skull.
+  failure_pattern = "\u{1F480}"
+
+  detect { command = "appman", version = ["-v"], min_version = "10" }
+
+  # `am` refuses sudo and elevates itself where it has to.
+  system { command = "am", elevate = false }
+
+  op list { args = ["-l"], read = lines(am_listing) }
+  op search { args = ["-q", "{query}"], read = lines(am_listing) }
+
+  # Rows starting with `-` are the header. `**` marks an archived package.
+  op list_installed {
+    args = ["-f"]
+    read = lines(r"^\s*[^-\s]\S*\s+(?P<name>[^\s*|]+)\**\s*\|(?:\s*(?P<repo>[^|]+?)\s*\|)?\s*(?P<version>[^\s|\\]+?)_*(?:\\x[0-9a-fA-F]{2}|_)*\s*\|\s*(?P<pkg_type>[^|]+?)\s*\|\s*(?P<size>[^|]+?)\s*$")
+  }
+
+  # Some AM scripts ask which build to install, which needs a terminal.
+  op install { args = ["-i", "{selector}"], terminal = true }
+  op update { args = ["-u", "{selector}"], terminal = true }
+  op update_all { args = ["-u"], terminal = true }
+  op remove { args = ["-R", "{selector}"] }
+}
+
+adapter pacstall {
+  schema_version = 3
+  name = "Pacstall"
+  revision = 2
+  description = "An AUR inspired package manager for Ubuntu"
+  homepage = "https://github.com/pacstall/pacstall"
+
+  strip_ansi = true
+  system_only = true
+
+  detect { command = "pacstall", version = ["-V"], min_version = "6.4" }
+
+  # Pacstall calls sudo as it goes, which cannot ask for a password from a
+  # window, so the whole run is elevated.
+  system { elevate = true }
+
+  op search {
+    args = ["-Sd", "{query}"]
+    read = lines(r"^(?P<name>\S+)\s+-\s+(?P<description>.*?)\s+@\s+(?P<repo>\S+)\s*$")
+    nothing_found = "There is no package with the name"
+    elevate = false
+  }
+
+  op list_installed {
+    args = ["-L"]
+    read = lines(r"^(?P<name>\S+)\s*$")
+    elevate = false
+  }
+
+  op info {
+    args = ["-Si", "{selector}"]
+    read = keyvalue("=", fields = {
+      name = "pkgbase", version = "pkgver", description = "pkgdesc", repo = "gives",
+    })
+    elevate = false
+    extra = [
+      { label = "Maintainer", field = "maintainer" },
+      { label = "Installs as", field = "gives" },
+      { label = "Architecture", field = "arch" },
+      { label = "Depends", field = "depends" },
+      { label = "Optional", field = "optdepends" },
+      { label = "Replaces", field = "replaces" },
+      { label = "Source", field = "source" },
+    ]
+  }
+
+  op info_installed {
+    args = ["-Ci", "{selector}"]
+    read = keyvalue(fields = {
+      name = "name", version = "version", description = "description", size = "size",
+      installed_at = "date installed",
+    })
+    elevate = false
+    extra = [
+      { label = "Maintainer", field = "maintainer" },
+      { label = "Dependencies", field = "dependencies" },
+      { label = "Install type", field = "install type" },
+    ]
+  }
+
+  # Pacstall gives up listing upgrades without a terminal.
+  op list_updates {
+    args = ["-Lu"]
+    read = lines(r"^\s*(?P<name>\S+)\s+@\s+(?P<repo>\S+)\s+\(\s*(?P<version>\S+)\s+->\s+(?P<new_version>\S+)\s*\)\s*$")
+    terminal = true
+    elevate = false
+  }
+
+  # `-P` answers the prompts.
+  op install { args = ["-P", "-I", "{selector}"] }
+  op remove { args = ["-P", "-R", "{selector}"] }
+  op update_all { args = ["-P", "-Up"] }
+}
